@@ -23,7 +23,9 @@ import android.os.Process
 import android.service.media.MediaBrowserService
 import android.util.Log
 import android.view.KeyEvent
+import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
+import androidx.annotation.StringRes
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -42,6 +44,7 @@ import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder.UnshuffledShuffleOrder
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -89,6 +92,7 @@ import com.mardous.booming.playback.library.CarQueueBrowser
 import com.mardous.booming.playback.library.MediaIDs
 import com.mardous.booming.playback.queue.carRootChildren
 import com.mardous.booming.playback.lyrics.CarLyricsMetadataPlayer
+import com.mardous.booming.playback.lyrics.CarLyricsModes
 import com.mardous.booming.playback.lyrics.CarLyricsArtworkStore
 import com.mardous.booming.playback.lyrics.CarLyricsOverlayController
 import com.mardous.booming.playback.lyrics.CurrentLyricsCoordinator
@@ -143,6 +147,7 @@ class PlaybackService :
     MediaLibraryService(),
     MediaLibrarySession.Callback,
     Player.Listener,
+    AnalyticsListener,
     SharedPreferences.OnSharedPreferenceChangeListener {
 
     private val serviceScope = CoroutineScope(Job() + Main)
@@ -259,27 +264,38 @@ class PlaybackService :
             else -> customCommands[2]
         }
 
+    private val carLyricsTitleCommand: CommandButton
+        get() = carLyricsCommand(
+            Playback.TOGGLE_CAR_LYRICS_TITLE,
+            carLyricsOverlayController.modes.title,
+            CommandButton.ICON_SUBTITLES,
+            R.drawable.ic_lyrics_24dp, R.drawable.ic_lyrics_outline_24dp,
+            R.string.action_hide_lyrics_title, R.string.action_show_lyrics_title
+        )
+
     private val carLyricsArtworkCommand: CommandButton
-        get() = CommandButton.Builder(CommandButton.ICON_ALBUM)
-            .setCustomIconResId(
-                if (carLyricsOverlayController.isArtworkEnabled) {
-                    R.drawable.ic_album_filled_24dp
-                } else {
-                    R.drawable.ic_album_24dp
-                }
-            )
-            .setDisplayName(
-                getString(
-                    if (carLyricsOverlayController.isArtworkEnabled) {
-                        R.string.action_hide_lyrics_artwork
-                    } else {
-                        R.string.action_show_lyrics_artwork
-                    }
-                )
-            )
-            .setSessionCommand(SessionCommand(Playback.TOGGLE_CAR_LYRICS_ARTWORK, Bundle.EMPTY))
-            .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
-            .build()
+        get() = carLyricsCommand(
+            Playback.TOGGLE_CAR_LYRICS_ARTWORK,
+            carLyricsOverlayController.modes.artwork,
+            CommandButton.ICON_ALBUM,
+            R.drawable.ic_album_filled_24dp, R.drawable.ic_album_24dp,
+            R.string.action_hide_lyrics_artwork, R.string.action_show_lyrics_artwork
+        )
+
+    private fun carLyricsCommand(
+        action: String,
+        enabled: Boolean,
+        icon: Int,
+        @DrawableRes onIcon: Int,
+        @DrawableRes offIcon: Int,
+        @StringRes onLabel: Int,
+        @StringRes offLabel: Int
+    ) = CommandButton.Builder(icon)
+        .setCustomIconResId(if (enabled) onIcon else offIcon)
+        .setDisplayName(getString(if (enabled) onLabel else offLabel))
+        .setSessionCommand(SessionCommand(action, Bundle.EMPTY))
+        .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
+        .build()
 
     private val pauseOnZeroVolume: Boolean
         get() = preferences.getBoolean(PAUSE_ON_ZERO_VOLUME, false)
@@ -362,6 +378,7 @@ class PlaybackService :
         player.exoPlayer.applyShuffleOrder(ImprovedShuffleOrder(0, 0, Random.nextLong()))
         player.setSequentialTimelineEnabled(sequentialTimeline)
         player.addListener(this)
+        player.exoPlayer.addAnalyticsListener(this)
 
         carQueueBrowser = CarQueueBrowser(this, player.exoPlayer)
         carLyricsPlayer = CarLyricsMetadataPlayer(player, CarLyricsArtworkStore.placeholderUri(this)).apply {
@@ -455,6 +472,7 @@ class PlaybackService :
         carLyricsOverlayController.release()
         mediaSession?.release()
         player.removeListener(this)
+        player.exoPlayer.removeAnalyticsListener(this)
         carLyricsPlayer.release()
         playerThread.quitSafely()
         equalizerManager.release()
@@ -476,7 +494,8 @@ class PlaybackService :
             if (sessionId == myPackageName) {
                 return mediaSession
             }
-        } else if (packageValidator.isKnownCaller(controllerPackageName, controllerInfo.uid)) {
+        } else if (mediaSession?.isCarController(controllerInfo) == true ||
+            packageValidator.isKnownCaller(controllerPackageName, controllerInfo.uid)) {
             return mediaSession
         }
         return null
@@ -498,9 +517,8 @@ class PlaybackService :
         }
         if (BuildConfig.CAR_LYRICS_OVERLAY_ENABLED &&
             (session.isCarController(controller) || session.isMediaNotificationController(controller))) {
-            availableSessionCommands.add(
-                SessionCommand(Playback.TOGGLE_CAR_LYRICS_ARTWORK, Bundle.EMPTY)
-            )
+            availableSessionCommands.add(SessionCommand(Playback.TOGGLE_CAR_LYRICS_TITLE, Bundle.EMPTY))
+            availableSessionCommands.add(SessionCommand(Playback.TOGGLE_CAR_LYRICS_ARTWORK, Bundle.EMPTY))
         }
         return Futures.immediateFuture(
             MediaSession.ConnectionResult.accept(
@@ -516,9 +534,12 @@ class PlaybackService :
             carBridgeEstablished = true
             if (!carLyricsModesRestored) {
                 carLyricsModesRestored = true
-                preferences.edit().remove("car_lyrics_title_mode").remove("car_queue_artwork_mode").apply()
+                preferences.edit().remove("car_queue_artwork_mode").apply()
                 carLyricsOverlayController.setModes(
-                    artworkEnabled = preferences.getBoolean(CAR_LYRICS_ARTWORK_MODE, false)
+                    CarLyricsModes(
+                        title = preferences.getBoolean(CAR_LYRICS_TITLE_MODE, false),
+                        artwork = preferences.getBoolean(CAR_LYRICS_ARTWORK_MODE, false)
+                    )
                 )
             }
             refreshMediaButtonCustomLayout()
@@ -526,7 +547,7 @@ class PlaybackService :
                 Log.d(
                     TAG,
                     "Car controller connected: package=${controller.packageName}, " +
-                            "artworkMode=${carLyricsOverlayController.isArtworkEnabled}"
+                            "lyricsModes=${carLyricsOverlayController.modes}"
                 )
             }
         }
@@ -540,7 +561,7 @@ class PlaybackService :
                 TAG,
                 "Car controller disconnected: package=${controller.packageName}, " +
                         "bridge=$carBridgeEstablished, " +
-                        "artworkMode=${carLyricsOverlayController.isArtworkEnabled}"
+                        "lyricsModes=${carLyricsOverlayController.modes}"
             )
         }
     }
@@ -575,50 +596,28 @@ class PlaybackService :
         browser: MediaSession.ControllerInfo,
         params: LibraryParams?
     ): ListenableFuture<LibraryResult<MediaItem>> {
-        val isKnownCaller = packageValidator.isKnownCaller(browser.packageName, browser.uid)
         if (session.isCarController(browser)) {
             val key = MediaConstants.BROWSER_ROOT_HINTS_KEY_ROOT_CHILDREN_LIMIT
             carRootLimits[browser] = (params?.extras?.getInt(key, 0)?.takeIf { it > 0 }
                 ?: browser.connectionHints.getInt(key, 4)).coerceIn(1, 8)
         }
         val outExtras = Bundle().apply {
-            putBoolean(MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED, isKnownCaller)
+            putBoolean(MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED, true)
         }
         val libraryParams = LibraryParams.Builder()
             .setOffline(true)
             .setExtras(outExtras)
             .build()
-        val mediaItem = if (isKnownCaller) {
-            when {
-                params?.isRecent == true -> {
-                    MediaItem.Builder()
-                        .setMediaId(MediaIDs.RECENT_SONGS)
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                                .setIsBrowsable(true)
-                                .setIsPlayable(false)
-                                .build()
-                        )
-                        .build()
-                }
-
-                else -> {
-                    MediaItem.Builder()
-                        .setMediaId(MediaIDs.ROOT)
-                        .setMediaMetadata(
-                            MediaMetadata.Builder()
-                                .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-                                .setIsBrowsable(true)
-                                .setIsPlayable(false)
-                                .build()
-                        )
-                        .build()
-                }
-            }
-        } else {
-            MediaItem.EMPTY
-        }
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(if (params?.isRecent == true) MediaIDs.RECENT_SONGS else MediaIDs.ROOT)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .build()
+            )
+            .build()
         return Futures.immediateFuture(LibraryResult.ofItem(mediaItem, libraryParams))
     }
 
@@ -740,24 +739,21 @@ class PlaybackService :
                 exoPlayer.applyRandomShuffleOrder()
             }
 
-            (exoPlayer.shuffleOrder as? ImprovedShuffleOrder)
-                ?.playerIndex = startIndex
-
             hasSetUnshuffledOrder = false
         }
-        return serviceScope.future(IO) {
-            var resolvedMediaItems: MediaItemsWithStartPosition? = null
-            if (mediaItems.size == 1) {
-                resolvedMediaItems = libraryProvider.tryToResolveComplexMediaItems(
-                    callerUid = controller.uid,
-                    mediaItems = mediaItems
-                )
+        return serviceScope.future(Main) {
+            val resolved = withContext(IO) {
+                mediaItems.takeIf { it.size == 1 }
+                    ?.let { libraryProvider.tryToResolveComplexMediaItems(controller.uid, it) }
+                    ?: MediaItemsWithStartPosition(
+                        libraryProvider.resolveMediaItems(mediaItems),
+                        startIndex,
+                        startPositionMs
+                    )
             }
-            resolvedMediaItems ?: MediaItemsWithStartPosition(
-                libraryProvider.resolveMediaItems(mediaItems),
-                startIndex,
-                startPositionMs
-            )
+            // Android Auto sends no start index, so seed the shuffle from the resolved selection.
+            (player.exoPlayer.shuffleOrder as? ImprovedShuffleOrder)?.playerIndex = resolved.startIndex
+            resolved
         }.also { future ->
             future.addListener({
                 val result = runCatching { future.get() }.getOrNull()
@@ -804,20 +800,25 @@ class PlaybackService :
                 SessionResult(SessionResult.RESULT_SUCCESS)
             }
 
-            Playback.TOGGLE_CAR_LYRICS_ARTWORK -> {
+            Playback.TOGGLE_CAR_LYRICS_TITLE, Playback.TOGGLE_CAR_LYRICS_ARTWORK -> {
                 val isLegacyCarBridge = session.isMediaNotificationController(controller) &&
                         carBridgeEstablished
                 if (BuildConfig.CAR_LYRICS_OVERLAY_ENABLED &&
                     (session.isCarController(controller) || isLegacyCarBridge)) {
-                    carLyricsOverlayController.toggleArtwork()
+                    val modes = carLyricsOverlayController.modes.let {
+                        if (customCommand.customAction == Playback.TOGGLE_CAR_LYRICS_TITLE) {
+                            it.copy(title = !it.title)
+                        } else {
+                            it.copy(artwork = !it.artwork)
+                        }
+                    }
+                    carLyricsOverlayController.setModes(modes)
                     preferences.edit()
-                        .remove("car_lyrics_title_mode")
-                        .putBoolean(CAR_LYRICS_ARTWORK_MODE, carLyricsOverlayController.isArtworkEnabled)
+                        .putBoolean(CAR_LYRICS_TITLE_MODE, modes.title)
+                        .putBoolean(CAR_LYRICS_ARTWORK_MODE, modes.artwork)
                         .apply()
                     refreshMediaButtonCustomLayout()
-                    Futures.immediateFuture(
-                        SessionResult(SessionResult.RESULT_SUCCESS, carLyricsModesBundle())
-                    )
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 } else {
                     Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                 }
@@ -901,6 +902,9 @@ class PlaybackService :
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
+        if (player.playWhenReady && playbackState == Player.STATE_BUFFERING) {
+            Log.i(TAG, "Playback buffering at ${player.currentPosition} ms")
+        }
         if (player.playbackState == Player.STATE_ENDED &&
             preferences.getBoolean(CLEAR_QUEUE_ON_COMPLETION, false)) {
             player.exoPlayer.clearMediaItems()
@@ -909,10 +913,6 @@ class PlaybackService :
     }
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-        if (BuildConfig.DEBUG && timeline.isEmpty &&
-            carLyricsOverlayController.isArtworkEnabled) {
-            Log.d(TAG, "Timeline empty; retaining selected car lyrics modes")
-        }
         refreshMediaButtonCustomLayout()
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             buildPlayQueue(player) { songs, position ->
@@ -923,6 +923,7 @@ class PlaybackService :
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        Log.i(TAG, "Play requested=$playWhenReady, changeReason=$reason")
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
             player.exoPlayer.pauseAtEndOfMediaItems = false
             sleepTimer.consumePendingQuit()
@@ -930,6 +931,19 @@ class PlaybackService :
                 stopIndex = -1
             }
         }
+    }
+
+    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+        Log.i(TAG, "Playback suppression reason=$playbackSuppressionReason")
+    }
+
+    override fun onAudioUnderrun(
+        eventTime: AnalyticsListener.EventTime,
+        bufferSize: Int,
+        bufferSizeMs: Long,
+        elapsedSinceLastFeedMs: Long
+    ) {
+        Log.w(TAG, "Audio underrun: bufferMs=$bufferSizeMs, sinceLastFeedMs=$elapsedSinceLastFeedMs")
     }
 
     override fun onPositionDiscontinuity(
@@ -1038,6 +1052,7 @@ class PlaybackService :
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        Log.w(TAG, "Playback error: ${error.errorCodeName}")
         val nextMediaIndex = player.nextMediaItemIndex
         if (nextMediaIndex != C.INDEX_UNSET &&
             errorRecoveryRetryCount < MAX_RETRY_COUNT_AFTER_ERROR) {
@@ -1200,13 +1215,6 @@ class PlaybackService :
         }
     }
 
-    private fun carLyricsModesBundle() = Bundle().apply {
-        putBoolean(
-            Playback.EXTRA_CAR_LYRICS_ARTWORK_ENABLED,
-            carLyricsOverlayController.isArtworkEnabled
-        )
-    }
-
     private suspend fun toggleFavorite() {
         withContext(IO) {
             val song = queueStateHolder.currentSong.first()
@@ -1343,6 +1351,7 @@ class PlaybackService :
         val buttonLayout = buildList {
             if (isCarLyricsController) {
                 // Keep these preferences through transient empty timelines; some hosts cache removal.
+                add(carLyricsTitleCommand)
                 add(carLyricsArtworkCommand)
             }
             if (!player.currentTimeline.isEmpty) {
@@ -1541,6 +1550,7 @@ class PlaybackService :
         private const val CHANNEL_ID = "playing_notification"
 
         private const val TAG = "PlaybackService"
+        private const val CAR_LYRICS_TITLE_MODE = "car_lyrics_title_mode"
         private const val CAR_LYRICS_ARTWORK_MODE = "car_lyrics_artwork_mode"
 
         private const val MAX_RETRY_COUNT_AFTER_ERROR = 3

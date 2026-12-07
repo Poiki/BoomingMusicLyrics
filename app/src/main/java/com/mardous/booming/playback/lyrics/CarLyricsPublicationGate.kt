@@ -4,7 +4,7 @@ internal data class CarLyricsPublicationKey(
     val mediaId: String,
     val primary: String,
     val secondary: String?,
-    val modes: CarArtworkMode
+    val modes: CarLyricsModes
 )
 
 internal class CarLyricsPublicationGate {

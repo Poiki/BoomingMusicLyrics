@@ -86,7 +86,9 @@ class LibraryProvider(private val repository: Repository) {
                     val id = path.getOrNull(1)
                     val results = searchResult(callerUid)
                     if (id == null || results.isEmpty()) return null
-                    val transformedMediaItems = results.map { it.buildUpon().setMediaId(id).build() }
+                    val transformedMediaItems = results.map {
+                        it.buildUpon().setMediaId(MediaIDs.splitPath(it.mediaId).last()).build()
+                    }
                     MediaItemsWithStartPosition(
                         transformedMediaItems,
                         transformedMediaItems.indexOfFirst { it.mediaId == id }.coerceAtLeast(0),

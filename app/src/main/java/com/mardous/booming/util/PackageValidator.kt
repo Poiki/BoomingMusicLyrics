@@ -95,18 +95,16 @@ internal class PackageValidator(context: Context, @XmlRes xmlResId: Int) {
          */
 
         // Build the caller info for the rest of the checks here.
-        val callerPackageInfo = buildCallerInfo(callingPackage)
-            ?: throw IllegalStateException("Caller wasn't found in the system?")
+        val callerPackageInfo = buildCallerInfo(callingPackage) ?: return false
 
-        // Verify that things aren't ... broken. (This test should always pass.)
         if (callerPackageInfo.uid != callingUid) {
-            throw IllegalStateException("Caller's package UID doesn't match caller's actual UID?")
+            return false
         }
 
         val callerSignature = callerPackageInfo.signature
-        val isPackageInAllowList = certificateAllowList[callingPackage]?.signatures?.first {
+        val isPackageInAllowList = certificateAllowList[callingPackage]?.signatures?.any {
             it.signature == callerSignature
-        } != null
+        } == true
 
         val isCallerKnown = when {
             // If it's our own app making the call, allow it.
@@ -195,11 +193,14 @@ internal class PackageValidator(context: Context, @XmlRes xmlResId: Int) {
      */
     @Suppress("DEPRECATION")
     @SuppressLint("PackageManagerGetSignatures")
-    private fun getPackageInfo(callingPackage: String): PackageInfo? =
+    private fun getPackageInfo(callingPackage: String): PackageInfo? = try {
         packageManager.getPackageInfo(
             callingPackage,
             PackageManager.GET_SIGNATURES or PackageManager.GET_PERMISSIONS
         )
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
 
     /**
      * Gets the signature of a given package's [PackageInfo].

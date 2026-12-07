@@ -27,7 +27,7 @@ class CarLyricsPublicationGateTest {
                 key(
                     mediaId = "2",
                     primary = "Second",
-                    modes = CarArtworkMode.COVER
+                    modes = CarLyricsModes()
                 )
             )
         )
@@ -47,7 +47,7 @@ class CarLyricsPublicationGateTest {
     private fun key(
         mediaId: String,
         primary: String,
-        modes: CarArtworkMode = CarArtworkMode.LYRICS
+        modes: CarLyricsModes = CarLyricsModes(artwork = true)
     ) = CarLyricsPublicationKey(
         mediaId = mediaId,
         primary = primary,

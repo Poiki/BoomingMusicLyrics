@@ -2,34 +2,33 @@ package com.mardous.booming.playback.lyrics
 
 /** Resolves overlays against the current song even before transition listeners have run. */
 internal class CarLyricsOverlayState<Artwork>(private val placeholder: Artwork) {
-    var modes = CarArtworkMode.COVER
+    var modes = CarLyricsModes()
         set(value) {
             if (field == value) return
             field = value
             clear()
         }
     private var mediaId: String? = null
-    private var artwork: Artwork? = null
+    private var presentation: Resolved<Artwork>? = null
 
-    fun publish(mediaId: String, artwork: Artwork?) {
+    fun publish(mediaId: String, artwork: Artwork?, text: CarLyricsTextOverride? = null) {
         this.mediaId = mediaId
-        this.artwork = artwork
+        presentation = Resolved(artwork, text)
     }
 
     fun resolve(currentMediaId: String?): Resolved<Artwork> {
-        if (currentMediaId == null) return Resolved(null)
-        val matches = currentMediaId == mediaId
+        if (currentMediaId == null || !modes.isEnabled) return Resolved(null)
+        val current = presentation?.takeIf { currentMediaId == mediaId }
         return Resolved(
-            artwork = if (modes.isEnabled) {
-                artwork.takeIf { matches } ?: placeholder
-            } else null
+            artwork = if (modes.artwork) current?.artwork ?: placeholder else null,
+            text = if (modes.title) current?.text else null
         )
     }
 
     fun clear() {
         mediaId = null
-        artwork = null
+        presentation = null
     }
 
-    data class Resolved<Artwork>(val artwork: Artwork?)
+    data class Resolved<Artwork>(val artwork: Artwork?, val text: CarLyricsTextOverride? = null)
 }

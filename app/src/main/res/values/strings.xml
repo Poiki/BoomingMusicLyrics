@@ -535,6 +535,8 @@
     <!-- Lyrics viewer -->
     <string name="action_show_lyrics">Show lyrics</string>
     <string name="action_hide_lyrics">Hide lyrics</string>
+    <string name="action_show_lyrics_title">Lyrics title on</string>
+    <string name="action_hide_lyrics_title">Lyrics title off</string>
     <string name="action_show_lyrics_artwork">Lyrics cover on</string>
     <string name="action_hide_lyrics_artwork">Lyrics cover off</string>
     <string name="car_lyrics_loading">Loading lyrics…</string>

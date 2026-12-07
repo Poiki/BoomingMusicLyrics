@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Keeps the lyrics artwork aligned with the playback clock without changing song text metadata. */
+/** Keeps the lyrics display aligned with the playback clock. */
 internal class CarLyricsOverlayController(
     context: Context,
     private val player: Player,
@@ -40,7 +40,8 @@ internal class CarLyricsOverlayController(
     private val artworkCache = CarLyricsArtworkCache<CarLyricsTextOverride, CarLyricsArtwork>()
 
     @Volatile
-    private var modes = CarArtworkMode.COVER
+    var modes = CarLyricsModes()
+        private set
     private val publicationGate = CarLyricsPublicationGate()
     private var renderedArtwork: RenderedArtwork? = null
     private val scheduledUpdate = Runnable(::renderAndSchedule)
@@ -55,25 +56,9 @@ internal class CarLyricsOverlayController(
         player.addListener(this)
     }
 
-    val isArtworkEnabled: Boolean
-        get() = modes.artworkEnabled
-
-    fun setModes(artworkEnabled: Boolean) {
-        changeModes {
-            when {
-                artworkEnabled -> CarArtworkMode.LYRICS
-                else -> CarArtworkMode.COVER
-            }
-        }
-    }
-
-    fun toggleArtwork(): Boolean = changeModes {
-        it.toggle(CarArtworkMode.LYRICS)
-    }.artworkEnabled
-
     fun release() {
         synchronized(this) {
-            modes = CarArtworkMode.COVER
+            modes = CarLyricsModes()
         }
         stateJob?.cancel()
         stateJob = null
@@ -83,13 +68,13 @@ internal class CarLyricsOverlayController(
         runOnPlayerThreadAndWait {
             handler.removeCallbacks(scheduledUpdate)
             player.removeListener(this)
-            metadataPlayer.setModes(CarArtworkMode.COVER)
+            metadataPlayer.setModes(CarLyricsModes())
             clearPublishedOverlay(clearArtworkStore = true)
         }
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (!modes.artworkEnabled) return
+        if (!modes.isEnabled) return
         if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
             artworkPrefetchJob?.cancel()
         }
@@ -107,34 +92,24 @@ internal class CarLyricsOverlayController(
         }
     }
 
-    private fun changeModes(
-        transform: (CarArtworkMode) -> CarArtworkMode
-    ): CarArtworkMode {
-        val previous: CarArtworkMode
-        val updated: CarArtworkMode
+    fun setModes(updated: CarLyricsModes) {
         synchronized(this) {
-            previous = modes
-            updated = transform(previous)
-            if (updated == previous) return updated
+            if (modes == updated) return
             modes = updated
         }
-        Log.d(
-            TAG,
-            "Car artwork mode=$updated"
-        )
+        Log.d(TAG, "Car lyrics modes=$updated")
         runOnPlayerThread {
             if (modes != updated) return@runOnPlayerThread
             handler.removeCallbacks(scheduledUpdate)
             clearPublishedOverlay()
             metadataPlayer.setModes(updated)
-            if (updated.artworkEnabled) {
+            if (updated.isEnabled) {
                 ensureStateCollection()
                 renderAndSchedule()
             } else {
                 stopStateCollection()
             }
         }
-        return updated
     }
 
     private fun ensureStateCollection() {
@@ -154,7 +129,7 @@ internal class CarLyricsOverlayController(
     private fun renderAndSchedule() {
         handler.removeCallbacks(scheduledUpdate)
         val activeModes = modes
-        if (!activeModes.artworkEnabled) return
+        if (!activeModes.isEnabled) return
         val mediaItem = player.currentMediaItem
         if (player.currentTimeline.isEmpty || mediaItem == null) {
             clearPublishedOverlay()
@@ -175,7 +150,7 @@ internal class CarLyricsOverlayController(
             messages = messages
         )
         applyOverlay(mediaId, songId, presentation, currentPositionMs, activeModes)
-        if (activeModes.artworkEnabled &&
+        if (activeModes.artwork &&
             renderedArtwork?.key == ArtworkKey(mediaId, presentation.primary, presentation.secondary)) {
             prefetchNextArtwork(mediaId, presentation)
         }
@@ -199,7 +174,7 @@ internal class CarLyricsOverlayController(
         songId: Long?,
         presentation: CarLyricsOverlayResolver.Presentation,
         currentPositionMs: Long,
-        activeModes: CarArtworkMode
+        activeModes: CarLyricsModes
     ) {
         val next = CarLyricsPublicationKey(
             mediaId = mediaId,
@@ -209,28 +184,28 @@ internal class CarLyricsOverlayController(
         )
         if (!publicationGate.shouldPublish(next)) return
 
+        val text = CarLyricsTextOverride(presentation.primary, presentation.secondary)
+        if (!activeModes.artwork) {
+            metadataPlayer.setMetadataOverride(mediaId, null, text)
+            return
+        }
         val artworkKey = ArtworkKey(mediaId, presentation.primary, presentation.secondary)
         renderedArtwork?.takeIf { it.key == artworkKey }?.let { cached ->
-            metadataPlayer.setMetadataOverride(mediaId, cached.uri)
+            metadataPlayer.setMetadataOverride(mediaId, cached.uri, text)
             logPublication(presentation, currentPositionMs, activeModes, 0L, cached.byteCount)
             return
         }
 
         artworkJob?.cancel()
         val generation = ++artworkGeneration
-        artworkCache.get(CarLyricsTextOverride(presentation.primary, presentation.secondary))?.let { cached ->
+        artworkCache.get(text)?.let { cached ->
             val uri = CarLyricsArtworkStore.publish(applicationContext, songId, generation, cached)
             renderedArtwork = RenderedArtwork(artworkKey, uri, cached.data.size)
-            metadataPlayer.setMetadataOverride(mediaId, uri)
+            metadataPlayer.setMetadataOverride(mediaId, uri, text)
             logPublication(presentation, currentPositionMs, activeModes, 0L, cached.data.size)
             prefetchNextArtwork(mediaId, presentation)
             return
         }
-        // Retain the card for this song until its replacement is ready.
-        metadataPlayer.setMetadataOverride(
-            mediaId,
-            renderedArtwork?.takeIf { it.key.mediaId == mediaId }?.uri
-        )
         artworkJob = scope.launch {
             val renderStartedAtNs = System.nanoTime()
             val artworkData = try {
@@ -254,9 +229,13 @@ internal class CarLyricsOverlayController(
             }
             if (artworkUri != null) {
                 renderedArtwork = RenderedArtwork(artworkKey, artworkUri, artworkData.data.size)
-                metadataPlayer.setMetadataOverride(mediaId, artworkUri)
                 prefetchNextArtwork(mediaId, presentation)
             }
+            metadataPlayer.setMetadataOverride(
+                mediaId,
+                renderedArtwork?.takeIf { it.key.mediaId == mediaId }?.uri,
+                text
+            )
             logPublication(
                 presentation,
                 currentPositionMs,
@@ -317,7 +296,7 @@ internal class CarLyricsOverlayController(
     private fun logPublication(
         presentation: CarLyricsOverlayResolver.Presentation,
         scheduledPositionMs: Long,
-        activeModes: CarArtworkMode,
+        activeModes: CarLyricsModes,
         artworkRenderDurationMs: Long?,
         artworkByteCount: Int?
     ) {
@@ -331,7 +310,7 @@ internal class CarLyricsOverlayController(
                     "nextUpdateMs=${presentation.nextUpdatePositionMs}, " +
                     "positionMs=$publishedPositionMs, " +
                     "driftMs=${publishedPositionMs - lineStartPositionMs}, " +
-                    "artworkMode=${activeModes.artworkEnabled}, " +
+                    "modes=$activeModes, " +
                     "artworkRenderMs=${artworkRenderDurationMs ?: "none"}, " +
                     "artworkBytes=${artworkByteCount ?: 0}"
         )

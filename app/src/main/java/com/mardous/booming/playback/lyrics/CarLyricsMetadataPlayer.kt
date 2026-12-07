@@ -58,15 +58,15 @@ internal class CarLyricsMetadataPlayer(player: Player, placeholder: Uri) : Forwa
             .build()
     }
 
-    fun setModes(modes: CarArtworkMode) {
+    fun setModes(modes: CarLyricsModes) {
         if (overlay.modes == modes) return
         overlay.modes = modes
         invalidateState()
     }
 
-    fun setMetadataOverride(mediaId: String, artworkUri: Uri?) {
+    fun setMetadataOverride(mediaId: String, artworkUri: Uri?, text: CarLyricsTextOverride? = null) {
         val previous = overlay.resolve(getPlayer().currentMediaItem?.mediaId)
-        overlay.publish(mediaId, artworkUri)
+        overlay.publish(mediaId, artworkUri, text)
         if (previous == overlay.resolve(getPlayer().currentMediaItem?.mediaId)) return
         invalidateState()
     }
@@ -84,7 +84,7 @@ internal fun MediaMetadata.withCarLyricsOverlay(
 ): MediaMetadata {
     val hasEmbeddedArtwork = artworkUri != null && artworkData != null
     val playbackArtworkUri = PlaybackArtworkStore.uriFor(artworkUri)
-    if (overlay.artwork == null && !hasEmbeddedArtwork &&
+    if (overlay.artwork == null && overlay.text == null && !hasEmbeddedArtwork &&
         playbackArtworkUri == artworkUri) return this
     return buildUpon().apply {
         setArtworkUri(playbackArtworkUri)
@@ -92,6 +92,10 @@ internal fun MediaMetadata.withCarLyricsOverlay(
         overlay.artwork?.let {
             setArtworkData(null, null)
             setArtworkUri(it)
+        }
+        overlay.text?.let {
+            setDisplayTitle(it.primary)
+            setSubtitle(it.secondary)
         }
     }.build()
 }
