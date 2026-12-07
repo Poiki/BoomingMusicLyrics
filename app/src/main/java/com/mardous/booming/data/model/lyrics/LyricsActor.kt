@@ -21,6 +21,6 @@ enum class LyricsActor(val value: String, val isBackground: Boolean) {
 
     companion object {
         fun getActorFromValue(value: String?): LyricsActor? =
-            LyricsActor.entries.firstOrNull { it.value == value }
+            LyricsActor.entries.firstOrNull { it.value.equals(value, ignoreCase = true) }
     }
 }

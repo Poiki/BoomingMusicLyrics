@@ -5,7 +5,7 @@ import com.mardous.booming.data.model.lyrics.SyncedLyrics
 
 data class LrcNode(
     val start: Long,
-    val text: String?,
+    var text: String?,
     var bgText: String?,
     var rawLine: String?,
     var actor: LyricsActor? = null
@@ -30,7 +30,7 @@ data class LrcNode(
     }
 
     private fun toWord(startIndex: Int, trimEnd: Boolean = false): SyncedLyrics.Word {
-        checkNotNull(text)
+        val text = checkNotNull(text)
         val wordText = if (trimEnd) text.trimEnd() else text
         return SyncedLyrics.Word(
             content = wordText,

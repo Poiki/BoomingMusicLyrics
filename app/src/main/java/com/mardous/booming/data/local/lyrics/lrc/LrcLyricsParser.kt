@@ -278,13 +278,15 @@ class LrcLyricsParser : LyricsParser {
      * Also handles background tags: `[bg:<00:13.00>ooh]`
      */
     private fun addChildren(entry: LrcNode, actor: LyricsActor?) {
-        check(!entry.text.isNullOrBlank())
+        val lineText = entry.text
+        check(!lineText.isNullOrBlank())
 
         // Extract actor prefix if present (e.g., "M:", "F:", "V1:")
-        val matchResult = LINE_ACTOR_PATTERN.find(entry.text)
+        val matchResult = LINE_ACTOR_PATTERN.find(lineText)
         entry.actor = actor ?: LyricsActor.getActorFromValue(matchResult?.groupValues?.get(1))
 
-        val text = matchResult?.groupValues?.get(2) ?: entry.text
+        val text = matchResult?.groupValues?.get(2) ?: lineText
+        entry.text = text
         // Extract words with their relative timestamps
         LINE_WORD_PATTERN.findAll(text).forEach { match ->
             entry.addChild(
